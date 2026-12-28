@@ -115,4 +115,11 @@
     <string name="log_diag_wifi_on">Conectado</string>
     <string name="log_diag_wifi_off">No conectado</string>
     <string name="cd_open_activity_log">Abrir Registro de actividad</string>
+
+    <!-- Permiso de red local (Android 17 / API 37+) -->
+    <string name="error_local_network_denied">Android 17 requiere permiso de acceso a la red local para conectar con tu PC por Wi-Fi. Concédelo para establecer la conexión TCP.</string>
+    <string name="action_request_local_network">Solicitar permiso</string>
+    <string name="log_diag_android">Android / API</string>
+    <string name="log_diag_target_sdk">targetSdk</string>
+    <string name="log_diag_local_network_perm">Red local (LAN)</string>
 </resources>

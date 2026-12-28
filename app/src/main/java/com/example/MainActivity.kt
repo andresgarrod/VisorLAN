@@ -15,6 +15,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.ValidationResult
+import com.example.diagnostics.LocalNetworkPermissionHelper
+import com.example.diagnostics.LocalNetworkPermissionStatus
 import com.example.service.ScreenCaptureService
 import com.example.ui.MainScreen
 import com.example.ui.theme.VisorLanTheme
@@ -61,6 +64,21 @@ class MainActivity : ComponentActivity() {
         launchScreenCaptureConsent()
     }
 
+    // Destino TCP pendiente cuando se solicita ACCESS_LOCAL_NETWORK en Android 17+ (API 37+).
+    private var pendingConnectTarget: Pair<String, Int>? = null
+
+    // Permiso en tiempo de ejecución para acceder a dispositivos de la red local en Android 17+ (API 37+).
+    private val localNetworkPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.onLocalNetworkPermissionResult(granted)
+        val pending = pendingConnectTarget
+        pendingConnectTarget = null
+        if (granted && pending != null) {
+            viewModel.connectToValidatedTarget(pending.first, pending.second)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -83,7 +101,7 @@ class MainActivity : ComponentActivity() {
                     onPortChanged = viewModel::onPortChanged,
                     onSelectRecentIp = viewModel::onSelectRecentIp,
                     onRemoveRecentIp = viewModel::onRemoveRecentIp,
-                    onConnectClicked = viewModel::onConnectClicked,
+                    onConnectClicked = ::handleConnectRequested,
                     onDisconnectClicked = {
                         viewModel.onDisconnectClicked(onStopCaptureRequested = ::stopCaptureService)
                     },
@@ -95,12 +113,41 @@ class MainActivity : ComponentActivity() {
                     onStartStreamClicked = ::requestStartStreaming,
                     onStopStreamClicked = ::stopCaptureService,
                     onDismissBanner = viewModel::onDismissBanner,
+                    onRequestLocalNetworkPermission = ::requestLocalNetworkPermissionOnly,
                     onToggleProtocolDialog = viewModel::onToggleProtocolDialog,
                     onToggleActivityLog = viewModel::onToggleActivityLog,
                     onClearActivityLog = viewModel::onClearActivityLog,
                     onBuildPlainTextLogExport = viewModel::buildPlainTextLogExport,
                 )
             }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.refreshDeviceRuntimeInfo()
+    }
+
+    private fun handleConnectRequested() {
+        val validation = viewModel.validateConnectionInput()
+        if (validation !is ValidationResult.Valid) return
+
+        val status = viewModel.refreshDeviceRuntimeInfo().localNetworkStatus
+        if (status == LocalNetworkPermissionStatus.DENIED) {
+            pendingConnectTarget = validation.host to validation.port
+            viewModel.onConnectionBlockedByLocalNetworkPermission(validation.host, validation.port)
+            localNetworkPermissionLauncher.launch(LocalNetworkPermissionHelper.PERMISSION_ACCESS_LOCAL_NETWORK)
+            return
+        }
+
+        viewModel.connectToValidatedTarget(validation.host, validation.port)
+    }
+
+    private fun requestLocalNetworkPermissionOnly() {
+        val status = viewModel.refreshDeviceRuntimeInfo().localNetworkStatus
+        if (status == LocalNetworkPermissionStatus.DENIED) {
+            pendingConnectTarget = null
+            localNetworkPermissionLauncher.launch(LocalNetworkPermissionHelper.PERMISSION_ACCESS_LOCAL_NETWORK)
         }
     }
 

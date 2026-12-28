@@ -63,6 +63,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.ConnectionState
+import com.example.diagnostics.DeviceRuntimeInfo
+import com.example.diagnostics.LocalNetworkPermissionStatus
 import com.example.diagnostics.LogEntry
 import com.example.diagnostics.LogLevel
 import com.example.diagnostics.NetworkSnapshot
@@ -184,6 +186,7 @@ fun ActivityLogScreen(
     onBuildPlainTextExport: () -> String,
     onClearLog: () -> Unit,
     onBack: () -> Unit,
+    deviceRuntimeInfo: DeviceRuntimeInfo = DeviceRuntimeInfo(),
 ) {
     BackHandler(onBack = onBack)
 
@@ -285,6 +288,7 @@ fun ActivityLogScreen(
                     targetPort = targetPort,
                     connectionState = connectionState,
                     lastConnectLatencyMs = lastConnectLatencyMs,
+                    deviceRuntimeInfo = deviceRuntimeInfo,
                 )
 
                 // Herramientas: Copiar registro completo y Limpiar registro
@@ -494,6 +498,7 @@ private fun NetworkDiagnosticsHeader(
     targetPort: String,
     connectionState: ConnectionState,
     lastConnectLatencyMs: Long?,
+    deviceRuntimeInfo: DeviceRuntimeInfo = DeviceRuntimeInfo(),
 ) {
     val statusColors = VisorLanThemeTokens.statusColors
     val tcpStatus = when (connectionState) {
@@ -515,8 +520,8 @@ private fun NetworkDiagnosticsHeader(
             .testTag("network_diagnostics_card"),
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -526,24 +531,26 @@ private fun NetworkDiagnosticsHeader(
                     imageVector = Icons.Outlined.Wifi,
                     contentDescription = null,
                     tint = if (snapshot.isWifiConnected) statusColors.connected else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(15.dp),
                 )
                 Text(
                     text = "${stringResource(R.string.log_diag_wifi)}: ${if (snapshot.isWifiConnected) stringResource(R.string.log_diag_wifi_on) else stringResource(R.string.log_diag_wifi_off)} (${snapshot.transportLabel})",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                DiagCell(
+                InlineDiagItem(
                     label = stringResource(R.string.log_diag_local_ip),
                     value = snapshot.localIpv4 ?: "—",
                     modifier = Modifier.weight(1f),
                 )
-                DiagCell(
+                InlineDiagItem(
                     label = stringResource(R.string.log_diag_target),
                     value = serverTarget,
                     modifier = Modifier.weight(1f),
@@ -553,39 +560,72 @@ private fun NetworkDiagnosticsHeader(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                DiagCell(
+                InlineDiagItem(
                     label = stringResource(R.string.log_diag_tcp),
                     value = tcpStatus,
                     modifier = Modifier.weight(1f),
                 )
-                DiagCell(
+                InlineDiagItem(
                     label = stringResource(R.string.log_diag_latency),
                     value = latencyLabel,
                     modifier = Modifier.weight(1f),
                 )
             }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                InlineDiagItem(
+                    label = stringResource(R.string.log_diag_android),
+                    value = deviceRuntimeInfo.androidSummary,
+                    modifier = Modifier.weight(1.4f),
+                )
+                InlineDiagItem(
+                    label = stringResource(R.string.log_diag_target_sdk),
+                    value = if (deviceRuntimeInfo.targetSdk > 0) "API ${deviceRuntimeInfo.targetSdk}" else "—",
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            val permColor = when (deviceRuntimeInfo.localNetworkStatus) {
+                LocalNetworkPermissionStatus.DENIED -> MaterialTheme.colorScheme.error
+                LocalNetworkPermissionStatus.GRANTED -> statusColors.connected
+                LocalNetworkPermissionStatus.NOT_REQUIRED -> MaterialTheme.colorScheme.primary
+            }
+            InlineDiagItem(
+                label = stringResource(R.string.log_diag_local_network_perm),
+                value = deviceRuntimeInfo.localNetworkStatus.label,
+                valueColor = permColor,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("diag_local_network_permission"),
+            )
         }
     }
 }
 
 @Composable
-private fun DiagCell(
+private fun InlineDiagItem(
     label: String,
     value: String,
     modifier: Modifier = Modifier,
+    valueColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurface,
 ) {
-    Column(modifier = modifier) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
         Text(
-            text = label,
-            style = MaterialTheme.typography.bodySmall,
+            text = "$label:",
+            style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
         )
         Text(
             text = value,
             style = MonoNumericStyle.copy(
-                fontSize = MaterialTheme.typography.labelMedium.fontSize,
-                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                color = valueColor,
             ),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

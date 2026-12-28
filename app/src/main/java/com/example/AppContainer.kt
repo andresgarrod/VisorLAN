@@ -5,6 +5,8 @@ import com.example.data.CaptureState
 import com.example.data.PreferencesManager
 import com.example.data.StreamConfig
 import com.example.diagnostics.ActivityLogStore
+import com.example.diagnostics.DeviceRuntimeInfo
+import com.example.diagnostics.LocalNetworkPermissionHelper
 import com.example.diagnostics.LogCategory
 import com.example.diagnostics.NetworkDiagnostics
 import com.example.network.ConnectionManager
@@ -39,11 +41,20 @@ class AppContainer(context: Context) {
     private val _captureState = MutableStateFlow<CaptureState>(CaptureState.Idle)
     val captureState: StateFlow<CaptureState> = _captureState.asStateFlow()
 
+    private val _deviceRuntimeInfo = MutableStateFlow(LocalNetworkPermissionHelper.readRuntimeInfo(appContext))
+    val deviceRuntimeInfo: StateFlow<DeviceRuntimeInfo> = _deviceRuntimeInfo.asStateFlow()
+
     init {
+        val env = _deviceRuntimeInfo.value
         activityLogStore.info(
             category = LogCategory.SISTEMA,
             stage = "INICIO_APP",
             message = "VisorLAN iniciado. Protocolo TCP binario (cabecera 4B BE, heartbeat 0B/3s, máx. 5 MB).",
+        )
+        activityLogStore.info(
+            category = LogCategory.SISTEMA,
+            stage = "ENTORNO_ANDROID",
+            message = "${env.androidSummary} · targetSdk=${env.targetSdk} · ACCESS_LOCAL_NETWORK: ${env.localNetworkStatus.label}.",
         )
         val initialNet = networkDiagnostics.snapshot.value
         activityLogStore.info(
@@ -67,5 +78,11 @@ class AppContainer(context: Context) {
     fun updateCaptureState(state: CaptureState) {
         _captureState.value = state
         connectionManager.setAutoReconnectEnabled(state.isActive)
+    }
+
+    fun refreshDeviceRuntimeInfo(): DeviceRuntimeInfo {
+        val updated = LocalNetworkPermissionHelper.readRuntimeInfo(appContext)
+        _deviceRuntimeInfo.value = updated
+        return updated
     }
 }

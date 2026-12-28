@@ -68,6 +68,7 @@ fun MainScreen(
     onStopStreamClicked: () -> Unit,
     onDismissBanner: () -> Unit,
     onToggleProtocolDialog: (Boolean) -> Unit,
+    onRequestLocalNetworkPermission: () -> Unit = {},
     onToggleActivityLog: (Boolean) -> Unit = {},
     onClearActivityLog: () -> Unit = {},
     onBuildPlainTextLogExport: () -> String = { "" },
@@ -83,6 +84,7 @@ fun MainScreen(
             onBuildPlainTextExport = onBuildPlainTextLogExport,
             onClearLog = onClearActivityLog,
             onBack = { onToggleActivityLog(false) },
+            deviceRuntimeInfo = uiState.deviceRuntimeInfo,
         )
         return
     }
@@ -158,27 +160,45 @@ fun MainScreen(
                                     .fillMaxWidth()
                                     .testTag("global_banner"),
                             ) {
-                                Row(
+                                Column(
                                     modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    Text(
-                                        text = message,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    IconButton(
-                                        onClick = onDismissBanner,
-                                        modifier = Modifier.testTag("dismiss_banner_button"),
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth(),
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Close,
-                                            contentDescription = "Cerrar aviso",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(18.dp),
+                                        Text(
+                                            text = message,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.weight(1f),
                                         )
+                                        IconButton(
+                                            onClick = onDismissBanner,
+                                            modifier = Modifier.testTag("dismiss_banner_button"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Close,
+                                                contentDescription = "Cerrar aviso",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                    if (uiState.isLocalNetworkPermissionDenied) {
+                                        TextButton(
+                                            onClick = onRequestLocalNetworkPermission,
+                                            modifier = Modifier.testTag("request_local_network_button"),
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.action_request_local_network),
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontWeight = FontWeight.SemiBold,
+                                                ),
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
                                     }
                                 }
                             }

@@ -14,6 +14,8 @@ import com.example.data.StreamConfig
 import com.example.data.StreamStats
 import com.example.data.ValidationResult
 import com.example.diagnostics.ActivityLogStore
+import com.example.diagnostics.DeviceRuntimeInfo
+import com.example.diagnostics.LocalNetworkPermissionStatus
 import com.example.diagnostics.LogCategory
 import com.example.diagnostics.LogEntry
 import com.example.diagnostics.NetworkDiagnostics
@@ -45,6 +47,7 @@ data class MainUiState(
     val logEntries: List<LogEntry> = emptyList(),
     val networkSnapshot: NetworkSnapshot = NetworkSnapshot(),
     val lastConnectLatencyMs: Long? = null,
+    val deviceRuntimeInfo: DeviceRuntimeInfo = DeviceRuntimeInfo(),
     val isLoaded: Boolean = false,
 ) {
     val canStartStream: Boolean
@@ -52,6 +55,9 @@ data class MainUiState(
 
     val keepScreenOnActive: Boolean
         get() = config.keepScreenOn && captureState.isActive
+
+    val isLocalNetworkPermissionDenied: Boolean
+        get() = deviceRuntimeInfo.localNetworkStatus == LocalNetworkPermissionStatus.DENIED
 }
 
 /**
@@ -66,9 +72,15 @@ class MainViewModel(
     private val onCaptureStateUpdate: (CaptureState) -> Unit,
     private val activityLogStore: ActivityLogStore,
     private val networkDiagnostics: NetworkDiagnostics? = null,
+    private val deviceRuntimeInfoFlow: StateFlow<DeviceRuntimeInfo>? = null,
+    private val onRefreshDeviceRuntimeInfo: (() -> DeviceRuntimeInfo)? = null,
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(MainUiState())
+    private val _uiState = MutableStateFlow(
+        MainUiState(
+            deviceRuntimeInfo = deviceRuntimeInfoFlow?.value ?: DeviceRuntimeInfo(),
+        )
+    )
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     init {
@@ -142,6 +154,14 @@ class MainViewModel(
                 }
             }
         }
+
+        deviceRuntimeInfoFlow?.let { infoFlow ->
+            viewModelScope.launch {
+                infoFlow.collect { info ->
+                    _uiState.update { it.copy(deviceRuntimeInfo = info) }
+                }
+            }
+        }
     }
 
     fun onHostChanged(value: String) {
@@ -206,15 +226,17 @@ class MainViewModel(
         }
     }
 
-    fun onConnectClicked() {
+    fun validateConnectionInput(): ValidationResult {
         val current = _uiState.value
         val netSnap = networkDiagnostics?.refresh() ?: current.networkSnapshot
+        val env = onRefreshDeviceRuntimeInfo?.invoke() ?: current.deviceRuntimeInfo
+        _uiState.update { it.copy(deviceRuntimeInfo = env) }
         activityLogStore.info(
             category = LogCategory.RED,
             stage = "DIAGNÓSTICO_RED",
-            message = "Wi-Fi: ${if (netSnap.isWifiConnected) "conectado" else "no conectado"} (${netSnap.transportLabel}) · IP local: ${netSnap.localIpv4 ?: "no disponible"} · Destino solicitado: '${current.hostInput.trim()}':${current.portInput.trim()}",
+            message = "Wi-Fi: ${if (netSnap.isWifiConnected) "conectado" else "no conectado"} (${netSnap.transportLabel}) · IP local: ${netSnap.localIpv4 ?: "no disponible"} · Destino solicitado: '${current.hostInput.trim()}':${current.portInput.trim()} · ${env.androidSummary} · targetSdk=${env.targetSdk} · Red local: ${env.localNetworkStatus.label}",
         )
-        when (val validation = NetworkValidator.validate(current.hostInput, current.portInput)) {
+        return when (val validation = NetworkValidator.validate(current.hostInput, current.portInput)) {
             is ValidationResult.InvalidHost -> {
                 activityLogStore.warning(
                     category = LogCategory.CONEXION,
@@ -227,6 +249,7 @@ class MainViewModel(
                         portError = null,
                     )
                 }
+                validation
             }
             is ValidationResult.InvalidPort -> {
                 activityLogStore.warning(
@@ -240,6 +263,7 @@ class MainViewModel(
                         portError = "El puerto debe estar entre 1 y 65535.",
                     )
                 }
+                validation
             }
             is ValidationResult.Valid -> {
                 activityLogStore.info(
@@ -250,16 +274,74 @@ class MainViewModel(
                 _uiState.update {
                     it.copy(hostError = null, portError = null, bannerMessage = null)
                 }
-                viewModelScope.launch {
-                    preferencesManager.saveHostAndPort(validation.host, validation.port)
-                    connectionManager.connect(
-                        host = validation.host,
-                        port = validation.port,
-                        onConnected = {
-                            preferencesManager.addRecentIp(validation.host)
-                        },
-                    )
-                }
+                validation
+            }
+        }
+    }
+
+    fun connectToValidatedTarget(host: String, port: Int) {
+        viewModelScope.launch {
+            preferencesManager.saveHostAndPort(host, port)
+            connectionManager.connect(
+                host = host,
+                port = port,
+                onConnected = {
+                    preferencesManager.addRecentIp(host)
+                },
+            )
+        }
+    }
+
+    fun onConnectClicked() {
+        val validation = validateConnectionInput()
+        if (validation !is ValidationResult.Valid) return
+        val status = _uiState.value.deviceRuntimeInfo.localNetworkStatus
+        if (status == LocalNetworkPermissionStatus.DENIED) {
+            onConnectionBlockedByLocalNetworkPermission(validation.host, validation.port)
+            return
+        }
+        connectToValidatedTarget(validation.host, validation.port)
+    }
+
+    fun refreshDeviceRuntimeInfo(): DeviceRuntimeInfo {
+        val updated = onRefreshDeviceRuntimeInfo?.invoke() ?: _uiState.value.deviceRuntimeInfo
+        _uiState.update { it.copy(deviceRuntimeInfo = updated) }
+        return updated
+    }
+
+    fun onConnectionBlockedByLocalNetworkPermission(host: String, port: Int) {
+        val env = _uiState.value.deviceRuntimeInfo
+        activityLogStore.error(
+            category = LogCategory.RED,
+            stage = "BLOQUEO_PERMISO_LAN",
+            message = "Conexión TCP a $host:$port bloqueada antes de abrir el socket: falta permiso ACCESS_LOCAL_NETWORK en ${env.androidSummary} (targetSdk=${env.targetSdk}).",
+        )
+        _uiState.update {
+            it.copy(
+                bannerMessage = "Android 17 requiere permiso de acceso a la red local para conectar con tu PC por Wi-Fi. Concédelo para establecer la conexión TCP.",
+            )
+        }
+    }
+
+    fun onLocalNetworkPermissionResult(granted: Boolean) {
+        val env = refreshDeviceRuntimeInfo()
+        if (granted) {
+            activityLogStore.info(
+                category = LogCategory.RED,
+                stage = "PERMISO_LAN_CONCEDIDO",
+                message = "Permiso ACCESS_LOCAL_NETWORK concedido por el usuario en ${env.androidSummary} (targetSdk=${env.targetSdk}).",
+            )
+            _uiState.update { it.copy(bannerMessage = null) }
+        } else {
+            activityLogStore.warning(
+                category = LogCategory.RED,
+                stage = "PERMISO_LAN_DENEGADO",
+                message = "Permiso ACCESS_LOCAL_NETWORK denegado en ${env.androidSummary} (targetSdk=${env.targetSdk}). No se iniciarán conexiones TCP hacia la LAN.",
+            )
+            _uiState.update {
+                it.copy(
+                    bannerMessage = "Android 17 requiere permiso de acceso a la red local para conectar con tu PC por Wi-Fi. Concédelo para establecer la conexión TCP.",
+                )
             }
         }
     }
@@ -335,6 +417,7 @@ class MainViewModel(
     fun onToggleActivityLog(visible: Boolean) {
         if (visible) {
             networkDiagnostics?.refresh()
+            refreshDeviceRuntimeInfo()
         }
         _uiState.update { it.copy(isActivityLogVisible = visible) }
     }
@@ -355,7 +438,11 @@ class MainViewModel(
             is ConnectionState.Disconnected -> "Desconectado"
         }
         val latencyLabel = state.lastConnectLatencyMs?.let { "$it ms" } ?: "—"
+        val env = state.deviceRuntimeInfo
         val header = buildString {
+            appendLine("Entorno Android: ${env.androidSummary}")
+            appendLine("targetSdk: ${env.targetSdk}")
+            appendLine("Permiso red local (ACCESS_LOCAL_NETWORK): ${env.localNetworkStatus.label}")
             appendLine("Wi-Fi: ${if (net.isWifiConnected) "Conectado" else "No conectado"} (${net.transportLabel})")
             appendLine("IP local del dispositivo: ${net.localIpv4 ?: "No disponible"}")
             appendLine("Servidor configurado: $target")
@@ -384,6 +471,8 @@ class MainViewModel(
                         onCaptureStateUpdate = container::updateCaptureState,
                         activityLogStore = container.activityLogStore,
                         networkDiagnostics = container.networkDiagnostics,
+                        deviceRuntimeInfoFlow = container.deviceRuntimeInfo,
+                        onRefreshDeviceRuntimeInfo = container::refreshDeviceRuntimeInfo,
                     ) as T
                 }
             }
