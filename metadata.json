@@ -1,0 +1,6 @@
+{
+  "name": "VisorLAN",
+  "description": "Transmisión local de pantalla Android en tiempo real a PC mediante Wi-Fi LAN y sockets TCP.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

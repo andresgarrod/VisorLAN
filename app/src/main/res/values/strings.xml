@@ -1,0 +1,93 @@
+<resources>
+    <string name="app_name">VisorLAN</string>
+    <string name="app_subtitle">Transmisión de pantalla por Wi-Fi LAN</string>
+
+    <!-- Notificación persistente -->
+    <string name="notification_channel_name">Transmisión VisorLAN</string>
+    <string name="notification_channel_desc">Mantiene activa la captura de pantalla para transmitirla a tu PC por LAN.</string>
+    <string name="notification_title_streaming">VisorLAN transmitiendo</string>
+    <string name="notification_title_reconnecting">VisorLAN reconectando…</string>
+    <string name="notification_title_starting">Iniciando captura…</string>
+    <string name="notification_text_streaming">Enviando pantalla a %1$s:%2$d</string>
+    <string name="notification_text_reconnecting">Reintento %1$d en %2$ds · Captura activa</string>
+    <string name="notification_action_stop">Detener</string>
+
+    <!-- Estados generales -->
+    <string name="status_disconnected">Desconectado</string>
+    <string name="status_connecting">Conectando…</string>
+    <string name="status_connected">Conectado</string>
+    <string name="status_reconnecting">Reconectando</string>
+    <string name="status_error">Error</string>
+    <string name="status_idle">Inactiva</string>
+    <string name="status_capturing">Activa</string>
+    <string name="status_stopped_system">Detenida por el sistema</string>
+
+    <!-- Sección de conexión -->
+    <string name="section_connection">Conexión TCP</string>
+    <string name="label_ip_address">Dirección IP de la PC</string>
+    <string name="hint_ip_address">192.168.1.100</string>
+    <string name="label_port">Puerto TCP</string>
+    <string name="hint_port">5000</string>
+    <string name="label_recent_ips">IPs recientes</string>
+    <string name="action_connect">Conectar</string>
+    <string name="action_disconnect">Desconectar</string>
+    <string name="action_stop_retries">Detener reintentos</string>
+    <string name="cd_remove_recent_ip">Eliminar IP reciente %1$s</string>
+    <string name="cd_connection_icon">Estado de conexión</string>
+    <string name="cd_protocol_info">Información del protocolo TCP</string>
+    <string name="reconnect_detail">Intento %1$d · próximo reintento en %2$ds</string>
+    <string name="reconnect_keep_capture">La captura sigue activa; se reanudará automáticamente al volver la red.</string>
+
+    <!-- Sección de calidad -->
+    <string name="section_quality">Calidad y rendimiento</string>
+    <string name="badge_live">En vivo</string>
+    <string name="label_resolution">Resolución (ancho)</string>
+    <string name="label_fps">FPS objetivo</string>
+    <string name="label_jpeg_quality">Calidad JPEG</string>
+    <string name="label_keep_screen_on">Mantener pantalla encendida</string>
+    <string name="desc_keep_screen_on">Evita que el teléfono se apague mientras transmite</string>
+    <string name="live_tuning_hint">Los cambios de FPS, calidad y resolución se aplican sin reiniciar la sesión.</string>
+
+    <!-- Sección de transmisión -->
+    <string name="section_transmission">Transmisión</string>
+    <string name="action_start_stream">Iniciar transmisión</string>
+    <string name="action_stop_stream">Detener transmisión</string>
+    <string name="label_capture_indicator">Captura</string>
+    <string name="label_stream_indicator">Transmisión</string>
+    <string name="hint_connect_first">Conéctate primero al servidor Python para habilitar la transmisión.</string>
+    <string name="hint_ready_to_stream">Conexión TCP lista. Pulsa Iniciar transmisión para autorizar la captura.</string>
+    <string name="hint_only_view">Modo solo visualización: la PC no puede controlar este dispositivo.</string>
+
+    <!-- Sección de estadísticas -->
+    <string name="section_statistics">Estadísticas</string>
+    <string name="stat_fps">FPS enviados</string>
+    <string name="stat_resolution">Resolución actual</string>
+    <string name="stat_avg_size">Tamaño promedio</string>
+    <string name="stat_bitrate">Velocidad estimada</string>
+    <string name="stat_frames_sent">Fotogramas enviados</string>
+    <string name="stat_frames_dropped">Descartados</string>
+    <string name="stat_connection_state">Estado TCP</string>
+    <string name="stat_placeholder">—</string>
+    <string name="stat_heartbeat">Heartbeat: cada 3 s si no hay cambios</string>
+
+    <!-- Diálogo de protocolo -->
+    <string name="protocol_dialog_title">Protocolo TCP VisorLAN</string>
+    <string name="protocol_dialog_close">Entendido</string>
+
+    <!-- Mensajes de error -->
+    <string name="error_invalid_ip">Dirección IP o nombre de host no válido.</string>
+    <string name="error_invalid_port">El puerto debe estar entre 1 y 65535.</string>
+    <string name="error_server_unavailable">Servidor no disponible en %1$s:%2$d. Verifica la IP y que Python esté ejecutándose.</string>
+    <string name="error_port_closed">Puerto cerrado o conexión rechazada en %1$s:%2$d.</string>
+    <string name="error_connection_timeout">Tiempo de espera agotado al conectar con %1$s:%2$d.</string>
+    <string name="error_connection_generic">No se pudo conectar: %1$s</string>
+    <string name="error_connection_lost">Conexión interrumpida con la PC.</string>
+    <string name="error_permission_denied">Permiso de captura de pantalla denegado.</string>
+    <string name="error_projection_stopped">La captura de pantalla fue detenida por el sistema.</string>
+    <string name="error_frame_too_large">Fotograma descartado: supera el límite máximo de 5 MB.</string>
+    <string name="error_image_processing">Error al procesar el fotograma de pantalla.</string>
+    <string name="error_transmission">Error al enviar datos por TCP.</string>
+    <string name="error_notification_permission">Sin permiso de notificaciones; la captura seguirá funcionando, pero no verás el aviso rápido.</string>
+    <string name="error_connect_before_stream">Establece primero una conexión TCP antes de iniciar la transmisión.</string>
+    <string name="error_invalid_config">Configuración no válida. Revisa la dirección IP y el puerto.</string>
+</resources>
