@@ -53,17 +53,29 @@ jobs:
             yes | "$SDKMANAGER" --licenses >/dev/null || true
           fi
 
-      - name: Preparar debug.keystore en el runner (sin modificar el repositorio)
+      - name: Preparar keystore debug temporal en el runner
         shell: bash
         run: |
-          if [ -f "debug.keystore" ]; then
+          DEFAULT_KEYSTORE="$HOME/.android/debug.keystore"
+          if [ -f "./debug.keystore" ]; then
             echo "debug.keystore ya presente en el workspace del runner."
-          elif [ -f "debug.keystore.base64" ]; then
-            tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore
-            echo "debug.keystore reconstruido temporalmente desde debug.keystore.base64."
+            echo "TEMP_KEYSTORE_CREATED=false" >> "$GITHUB_ENV"
+          elif [ -f "$DEFAULT_KEYSTORE" ] && keytool -list -keystore "$DEFAULT_KEYSTORE" -storepass android -alias androiddebugkey >/dev/null 2>&1; then
+            cp "$DEFAULT_KEYSTORE" ./debug.keystore
+            echo "Keystore debug predeterminado del runner copiado temporalmente a ./debug.keystore."
+            echo "TEMP_KEYSTORE_CREATED=true" >> "$GITHUB_ENV"
           else
-            echo "::error::No se encontró debug.keystore ni debug.keystore.base64. La firma debugConfig en app/build.gradle.kts requiere debug.keystore."
-            exit 1
+            keytool -genkeypair \
+              -keystore ./debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            echo "Keystore debug temporal generado con keytool en ./debug.keystore."
+            echo "TEMP_KEYSTORE_CREATED=true" >> "$GITHUB_ENV"
           fi
 
       - name: Compilar variante debug
@@ -93,7 +105,7 @@ jobs:
           retention-days: 14
 
       - name: Limpiar keystore temporal del runner
-        if: always()
+        if: always() && env.TEMP_KEYSTORE_CREATED == 'true'
         shell: bash
         run: |
-          rm -f debug.keystore
+          rm -f ./debug.keystore
