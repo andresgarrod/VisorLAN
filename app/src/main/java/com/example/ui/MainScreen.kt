@@ -68,7 +68,24 @@ fun MainScreen(
     onStopStreamClicked: () -> Unit,
     onDismissBanner: () -> Unit,
     onToggleProtocolDialog: (Boolean) -> Unit,
+    onToggleActivityLog: (Boolean) -> Unit = {},
+    onClearActivityLog: () -> Unit = {},
+    onBuildPlainTextLogExport: () -> String = { "" },
 ) {
+    if (uiState.isActivityLogVisible) {
+        ActivityLogScreen(
+            entries = uiState.logEntries,
+            networkSnapshot = uiState.networkSnapshot,
+            targetHost = uiState.hostInput,
+            targetPort = uiState.portInput,
+            connectionState = uiState.connectionState,
+            lastConnectLatencyMs = uiState.lastConnectLatencyMs,
+            onBuildPlainTextExport = onBuildPlainTextLogExport,
+            onClearLog = onClearActivityLog,
+            onBack = { onToggleActivityLog(false) },
+        )
+        return
+    }
     val primaryGlow = MaterialTheme.colorScheme.primary
     val bgColor = MaterialTheme.colorScheme.background
 
@@ -216,6 +233,10 @@ fun MainScreen(
                                         stats = uiState.stats,
                                         connectionState = uiState.connectionState,
                                     )
+                                    ActivityLogEntryCard(
+                                        entries = uiState.logEntries,
+                                        onOpenLog = { onToggleActivityLog(true) },
+                                    )
                                 }
                             }
                         } else {
@@ -255,6 +276,11 @@ fun MainScreen(
                             StatisticsSection(
                                 stats = uiState.stats,
                                 connectionState = uiState.connectionState,
+                            )
+
+                            ActivityLogEntryCard(
+                                entries = uiState.logEntries,
+                                onOpenLog = { onToggleActivityLog(true) },
                             )
                         }
 

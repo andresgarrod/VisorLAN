@@ -2,6 +2,8 @@ package com.example.network
 
 import com.example.data.ConnectionState
 import com.example.data.StreamStats
+import com.example.diagnostics.ActivityLogStore
+import com.example.diagnostics.LogCategory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -18,8 +20,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.EOFException
 import java.io.IOException
 import java.net.ConnectException
+import java.net.NoRouteToHostException
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -46,6 +50,7 @@ class ConnectionManager(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val clientFactory: () -> TcpClient = { TcpClient() },
     private val backoffScheduleSeconds: List<Int> = DEFAULT_BACKOFF_SECONDS,
+    private val activityLog: ActivityLogStore? = null,
 ) {
     private val connectionMutex = Mutex()
     private val writeMutex = Mutex()
@@ -78,6 +83,15 @@ class ConnectionManager(
 
     private val _stats = MutableStateFlow(StreamStats())
     val stats: StateFlow<StreamStats> = _stats.asStateFlow()
+
+    private val _lastConnectLatencyMs = MutableStateFlow<Long?>(null)
+    val lastConnectLatencyMs: StateFlow<Long?> = _lastConnectLatencyMs.asStateFlow()
+
+    @Volatile
+    private var firstFrameLoggedForSession: Boolean = false
+
+    @Volatile
+    private var reconnectingRecoveryPending: Boolean = false
 
     // Estructuras de ventana móvil de 1 segundo para métricas reales (accedidas solo desde sender/stats lock).
     private val statsLock = Any()
@@ -130,24 +144,64 @@ class ConnectionManager(
             closeSocketLocked()
             lastHost = cleanHost
             lastPort = port
+            firstFrameLoggedForSession = false
+            reconnectingRecoveryPending = false
             _connectionState.value = ConnectionState.Connecting(cleanHost, port)
 
+            activityLog?.info(
+                category = LogCategory.CONEXION,
+                stage = "INICIO",
+                message = "Iniciando intento de conexión hacia $cleanHost:$port",
+            )
+            activityLog?.info(
+                category = LogCategory.CONEXION,
+                stage = "PARÁMETROS",
+                message = "Host=$cleanHost, Puerto=$port, Timeout=${TcpClient.DEFAULT_CONNECT_TIMEOUT_MS}ms, TCP_NODELAY=true, KeepAlive=true, Heartbeat=${StreamProtocol.HEARTBEAT_INTERVAL_MS}ms",
+            )
+
             val client = clientFactory()
+            val startNanos = System.nanoTime()
             try {
+                activityLog?.info(
+                    category = LogCategory.CONEXION,
+                    stage = "TCP_CONNECT",
+                    message = "Abriendo socket TCP hacia $cleanHost:$port…",
+                )
                 client.connect(cleanHost, port)
+                val elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L
+                _lastConnectLatencyMs.value = elapsedMs
                 activeClient = client
                 lastTransmissionAtMs = System.currentTimeMillis()
                 resetStats()
                 _connectionState.value = ConnectionState.Connected(cleanHost, port)
+                activityLog?.info(
+                    category = LogCategory.CONEXION,
+                    stage = "CONECTADO",
+                    message = "Conexión TCP establecida con $cleanHost:$port en ${elapsedMs} ms.",
+                )
                 startTransportLoopsLocked()
                 onConnected?.invoke()
                 Result.success(Unit)
             } catch (cancel: CancellationException) {
                 runCatching { client.close() }
+                activityLog?.warning(
+                    category = LogCategory.CONEXION,
+                    stage = "CANCELADO",
+                    message = "Intento de conexión TCP cancelado hacia $cleanHost:$port.",
+                )
                 throw cancel
             } catch (error: Exception) {
+                val elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L
                 runCatching { client.close() }
+                _lastConnectLatencyMs.value = null
+                val (category, stage, detail) = classifyConnectionFailure(error, cleanHost, port, elapsedMs)
                 val message = mapConnectionError(error, cleanHost, port)
+                activityLog?.error(
+                    category = category,
+                    stage = stage,
+                    message = detail,
+                    throwable = error,
+                )
                 _connectionState.value = ConnectionState.Error(message)
                 Result.failure(IOException(message, error))
             }
@@ -158,8 +212,11 @@ class ConnectionManager(
      * Desconecta manualmente y detiene cualquier bucle de reconexión en curso.
      */
     suspend fun disconnect() = withContext(Dispatchers.IO) {
+        val hadConnection = activeClient?.isConnected == true
+        val prevTarget = if (lastHost.isNotBlank() && lastPort > 0) "$lastHost:$lastPort" else "servidor"
         manualDisconnectRequested = true
         shouldAutoReconnect = false
+        reconnectingRecoveryPending = false
         cancelReconnectOnly()
         connectionMutex.withLock {
             closeSocketLocked()
@@ -167,6 +224,15 @@ class ConnectionManager(
             resetFpsWindow()
             _connectionState.value = ConnectionState.Disconnected
         }
+        activityLog?.info(
+            category = LogCategory.CONEXION,
+            stage = "DESCONEXIÓN",
+            message = if (hadConnection) {
+                "Conexión TCP cerrada manualmente ($prevTarget)."
+            } else {
+                "Estado TCP restablecido manualmente a Desconectado."
+            },
+        )
     }
 
     /**
@@ -178,6 +244,11 @@ class ConnectionManager(
         cancelReconnectOnly()
         if (wasReconnecting && activeClient?.isConnected != true) {
             _connectionState.value = ConnectionState.Disconnected
+            activityLog?.info(
+                category = LogCategory.CONEXION,
+                stage = "RECONEXIÓN_CANCELADA",
+                message = "Reintentos automáticos de reconexión detenidos por el usuario.",
+            )
         }
     }
 
@@ -261,6 +332,11 @@ class ConnectionManager(
     private suspend fun sendFrameInternal(frame: EncodedFrame): Boolean {
         if (!StreamProtocol.isValidFrameSize(frame.jpegBytes.size)) {
             recordDroppedFrame()
+            activityLog?.warning(
+                category = LogCategory.TRANSMISION,
+                stage = "LÍMITE_TAMAÑO",
+                message = "Fotograma descartado por tamaño inválido: ${frame.jpegBytes.size} bytes (máximo ${StreamProtocol.MAX_FRAME_SIZE_BYTES}).",
+            )
             return true
         }
         return writeMutex.withLock {
@@ -270,11 +346,35 @@ class ConnectionManager(
                 val now = System.currentTimeMillis()
                 lastTransmissionAtMs = now
                 recordSentFrame(frame, now)
+                if (!firstFrameLoggedForSession) {
+                    firstFrameLoggedForSession = true
+                    val stage = if (reconnectingRecoveryPending) "RECUPERACIÓN_TX" else "PRIMER_FRAME"
+                    val msg = if (reconnectingRecoveryPending) {
+                        "Transmisión recuperada tras reconexión: ${frame.width}×${frame.height} (${frame.jpegBytes.size} bytes)."
+                    } else {
+                        "Primer fotograma enviado correctamente: ${frame.width}×${frame.height} (${frame.jpegBytes.size} bytes)."
+                    }
+                    reconnectingRecoveryPending = false
+                    activityLog?.info(
+                        category = LogCategory.TRANSMISION,
+                        stage = stage,
+                        message = msg,
+                    )
+                }
                 true
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
-                handleConnectionDropped(mapTransmissionError(error))
+                val isUnexpectedClose = error is EOFException || error is SocketException
+                val stage = if (isUnexpectedClose) "CONEXIÓN_PERDIDA" else "ESCRITURA_SOCKET"
+                val detail = "Error al enviar fotograma (${frame.jpegBytes.size} bytes) hacia $lastHost:$lastPort."
+                activityLog?.error(
+                    category = LogCategory.TRANSMISION,
+                    stage = stage,
+                    message = detail,
+                    throwable = error,
+                )
+                handleConnectionDropped(mapTransmissionError(error), error)
                 false
             }
         }
@@ -295,13 +395,19 @@ class ConnectionManager(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
-                handleConnectionDropped(mapTransmissionError(error))
+                activityLog?.error(
+                    category = LogCategory.TRANSMISION,
+                    stage = "HEARTBEAT",
+                    message = "Fallo al enviar heartbeat (0B) hacia $lastHost:$lastPort; posible conexión cerrada o interrumpida.",
+                    throwable = error,
+                )
+                handleConnectionDropped(mapTransmissionError(error), error)
                 false
             }
         }
     }
 
-    private fun handleConnectionDropped(reason: String) {
+    private fun handleConnectionDropped(reason: String, cause: Throwable? = null) {
         scope.launch {
             val target = connectionMutex.withLock {
                 // Evita lanzar múltiples bucles de reconexión si sender y heartbeat fallan a la vez.
@@ -311,6 +417,7 @@ class ConnectionManager(
                 closeSocketLocked()
                 clearPendingFrames()
                 resetFpsWindow()
+                firstFrameLoggedForSession = false
                 val host = lastHost
                 val port = lastPort
                 val shouldRetry = shouldAutoReconnect &&
@@ -321,6 +428,13 @@ class ConnectionManager(
                     _connectionState.value = ConnectionState.Error(reason)
                     null
                 } else {
+                    reconnectingRecoveryPending = true
+                    activityLog?.warning(
+                        category = LogCategory.TRANSMISION,
+                        stage = "DESCONEXIÓN_EN_SESIÓN",
+                        message = "Se perdió el enlace TCP con $host:$port durante la transmisión. Se iniciará reconexión automática manteniendo MediaProjection activa.",
+                        throwable = cause,
+                    )
                     host to port
                 }
             }
@@ -337,6 +451,11 @@ class ConnectionManager(
             var lastReason = initialReason
             while (isActive && shouldAutoReconnect && !manualDisconnectRequested) {
                 val delaySeconds = getBackoffDelaySeconds(attempt)
+                activityLog?.warning(
+                    category = LogCategory.CONEXION,
+                    stage = "RECONEXIÓN",
+                    message = "Programado intento de reconexión #$attempt hacia $host:$port en ${delaySeconds}s. Motivo previo: $lastReason",
+                )
                 for (remaining in delaySeconds downTo 1) {
                     if (!isActive || !shouldAutoReconnect || manualDisconnectRequested) {
                         if (activeClient?.isConnected != true) {
@@ -359,18 +478,34 @@ class ConnectionManager(
                     if (activeClient?.isConnected == true) return@withLock true
                     closeSocketLocked()
                     val candidate = clientFactory()
+                    val attemptStartNanos = System.nanoTime()
                     try {
                         candidate.connect(host, port)
+                        val elapsedMs = (System.nanoTime() - attemptStartNanos) / 1_000_000L
+                        _lastConnectLatencyMs.value = elapsedMs
                         activeClient = candidate
                         lastTransmissionAtMs = System.currentTimeMillis()
                         _connectionState.value = ConnectionState.Connected(host, port)
+                        activityLog?.info(
+                            category = LogCategory.CONEXION,
+                            stage = "RECONEXIÓN_OK",
+                            message = "Reconexión automática exitosa con $host:$port en el intento #$attempt (${elapsedMs} ms). Reanudando transmisión.",
+                        )
                         startTransportLoopsLocked()
                         true
                     } catch (cancel: CancellationException) {
                         runCatching { candidate.close() }
                         throw cancel
                     } catch (error: Exception) {
+                        val elapsedMs = (System.nanoTime() - attemptStartNanos) / 1_000_000L
                         runCatching { candidate.close() }
+                        val (cat, stage, detail) = classifyConnectionFailure(error, host, port, elapsedMs)
+                        activityLog?.error(
+                            category = cat,
+                            stage = "RECONEXIÓN_FALLO/$stage",
+                            message = "Intento #$attempt fallido. $detail",
+                            throwable = error,
+                        )
                         lastReason = mapConnectionError(error, host, port)
                         false
                     }
@@ -467,15 +602,69 @@ class ConnectionManager(
         private const val HEARTBEAT_CHECK_INTERVAL_MS = 500L
         private const val STATS_WINDOW_MS = 1_000L
 
+        fun classifyConnectionFailure(
+            error: Exception,
+            host: String,
+            port: Int,
+            elapsedMs: Long,
+        ): Triple<LogCategory, String, String> {
+            val raw = error.message.orEmpty().lowercase()
+            return when (error) {
+                is UnknownHostException -> Triple(
+                    LogCategory.RED,
+                    "RESOLUCIÓN_DNS",
+                    "No se pudo resolver la dirección '$host' tras ${elapsedMs} ms.",
+                )
+                is NoRouteToHostException -> Triple(
+                    LogCategory.RED,
+                    "SIN_RUTA",
+                    "Host inaccesible o sin ruta hacia $host:$port tras ${elapsedMs} ms.",
+                )
+                is SocketTimeoutException -> Triple(
+                    LogCategory.CONEXION,
+                    "TIMEOUT",
+                    "Tiempo de espera agotado (${elapsedMs} ms) al intentar conectar por TCP con $host:$port.",
+                )
+                is ConnectException -> when {
+                    raw.contains("refused") -> Triple(
+                        LogCategory.CONEXION,
+                        "CONEXIÓN_RECHAZADA",
+                        "Conexión rechazada por $host:$port tras ${elapsedMs} ms (ningún proceso aceptó la conexión TCP en ese destino).",
+                    )
+                    raw.contains("unreachable") -> Triple(
+                        LogCategory.RED,
+                        "HOST_INACCESIBLE",
+                        "Red o host inaccesible al conectar con $host:$port tras ${elapsedMs} ms.",
+                    )
+                    else -> Triple(
+                        LogCategory.CONEXION,
+                        "CONNECT_ERROR",
+                        "No se completó el handshake TCP con $host:$port tras ${elapsedMs} ms.",
+                    )
+                }
+                is SocketException -> Triple(
+                    LogCategory.RED,
+                    "SOCKET_ERROR",
+                    "Error de socket/red al conectar con $host:$port tras ${elapsedMs} ms.",
+                )
+                else -> Triple(
+                    LogCategory.CONEXION,
+                    "ERROR_CONEXIÓN",
+                    "Fallo inesperado al conectar con $host:$port tras ${elapsedMs} ms.",
+                )
+            }
+        }
+
         fun mapConnectionError(error: Exception, host: String, port: Int): String = when (error) {
-            is UnknownHostException -> "Dirección IP o host no encontrado: $host"
+            is UnknownHostException -> "No se pudo resolver la dirección: $host"
+            is NoRouteToHostException -> "Host inaccesible o sin ruta hacia $host:$port"
             is SocketTimeoutException -> "Tiempo de espera agotado al conectar con $host:$port"
             is ConnectException -> {
                 val raw = error.message.orEmpty().lowercase()
-                if (raw.contains("refused")) {
-                    "Puerto cerrado o conexión rechazada en $host:$port"
-                } else {
-                    "Servidor no disponible en $host:$port"
+                when {
+                    raw.contains("refused") -> "Conexión rechazada por $host:$port"
+                    raw.contains("unreachable") -> "Host o red inaccesible: $host:$port"
+                    else -> "No se pudo establecer conexión TCP con $host:$port"
                 }
             }
             is SocketException -> "Error de red al conectar con $host:$port"
@@ -483,7 +672,8 @@ class ConnectionManager(
         }
 
         fun mapTransmissionError(error: Exception): String = when (error) {
-            is SocketException -> "Conexión interrumpida con la PC."
+            is EOFException -> "Conexión cerrada inesperadamente por el extremo remoto."
+            is SocketException -> "Conexión TCP interrumpida durante la transmisión."
             is SocketTimeoutException -> "Tiempo de espera agotado al transmitir."
             else -> "Error de transmisión: ${error.message ?: "fallo desconocido"}"
         }

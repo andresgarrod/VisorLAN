@@ -96,6 +96,9 @@ class MainActivity : ComponentActivity() {
                     onStopStreamClicked = ::stopCaptureService,
                     onDismissBanner = viewModel::onDismissBanner,
                     onToggleProtocolDialog = viewModel::onToggleProtocolDialog,
+                    onToggleActivityLog = viewModel::onToggleActivityLog,
+                    onClearActivityLog = viewModel::onClearActivityLog,
+                    onBuildPlainTextLogExport = viewModel::buildPlainTextLogExport,
                 )
             }
         }

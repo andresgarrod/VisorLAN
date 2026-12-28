@@ -4,6 +4,9 @@ import android.content.Context
 import com.example.data.CaptureState
 import com.example.data.PreferencesManager
 import com.example.data.StreamConfig
+import com.example.diagnostics.ActivityLogStore
+import com.example.diagnostics.LogCategory
+import com.example.diagnostics.NetworkDiagnostics
 import com.example.network.ConnectionManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,8 +23,13 @@ class AppContainer(context: Context) {
     private val appContext = context.applicationContext
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    val activityLogStore = ActivityLogStore()
+    val networkDiagnostics = NetworkDiagnostics(appContext)
     val preferencesManager = PreferencesManager(appContext)
-    val connectionManager = ConnectionManager(scope = appScope)
+    val connectionManager = ConnectionManager(
+        scope = appScope,
+        activityLog = activityLogStore,
+    )
 
     // Configuración viva leída por el procesador de imágenes durante la transmisión.
     private val _liveConfig = MutableStateFlow(StreamConfig())
@@ -30,6 +38,27 @@ class AppContainer(context: Context) {
     // Estado compartido de captura entre ScreenCaptureService y MainViewModel.
     private val _captureState = MutableStateFlow<CaptureState>(CaptureState.Idle)
     val captureState: StateFlow<CaptureState> = _captureState.asStateFlow()
+
+    init {
+        activityLogStore.info(
+            category = LogCategory.SISTEMA,
+            stage = "INICIO_APP",
+            message = "VisorLAN iniciado. Protocolo TCP binario (cabecera 4B BE, heartbeat 0B/3s, máx. 5 MB).",
+        )
+        val initialNet = networkDiagnostics.snapshot.value
+        activityLogStore.info(
+            category = LogCategory.RED,
+            stage = "ESTADO_INICIAL",
+            message = "Transporte: ${initialNet.transportLabel} · Wi-Fi: ${if (initialNet.isWifiConnected) "conectado" else "no conectado"} · IP local: ${initialNet.localIpv4 ?: "no disponible"}",
+        )
+        networkDiagnostics.startMonitoring { snapshot, reason ->
+            activityLogStore.info(
+                category = LogCategory.RED,
+                stage = "CAMBIO_RED",
+                message = "$reason · Transporte: ${snapshot.transportLabel} · Wi-Fi: ${if (snapshot.isWifiConnected) "conectado" else "no conectado"} · IP local: ${snapshot.localIpv4 ?: "no disponible"}",
+            )
+        }
+    }
 
     fun updateLiveConfig(config: StreamConfig) {
         _liveConfig.value = config

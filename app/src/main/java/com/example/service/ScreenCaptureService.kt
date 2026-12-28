@@ -132,6 +132,15 @@ class ScreenCaptureService : Service() {
                     }
                 }
             },
+            onLogEvent = { level, category, stage, message, throwable ->
+                appContainer.activityLogStore.log(
+                    level = level,
+                    category = category,
+                    stage = stage,
+                    message = message,
+                    throwable = throwable,
+                )
+            },
         )
         captureManager = manager
         manager.start(resultCode, resultData)

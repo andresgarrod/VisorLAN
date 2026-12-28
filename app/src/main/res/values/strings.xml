@@ -90,4 +90,29 @@
     <string name="error_notification_permission">Sin permiso de notificaciones; la captura seguirá funcionando, pero no verás el aviso rápido.</string>
     <string name="error_connect_before_stream">Establece primero una conexión TCP antes de iniciar la transmisión.</string>
     <string name="error_invalid_config">Configuración no válida. Revisa la dirección IP y el puerto.</string>
+
+    <!-- Registro de actividad -->
+    <string name="section_activity_log">Registro de actividad</string>
+    <string name="activity_log_subtitle">Diagnóstico técnico de red, TCP y transmisión</string>
+    <string name="action_open_log">Ver registro</string>
+    <string name="action_copy_log">Copiar registro completo</string>
+    <string name="action_clear_log">Limpiar registro</string>
+    <string name="action_scroll_to_latest">Ir al más reciente</string>
+    <string name="action_back">Volver</string>
+    <string name="log_empty_state">Aún no hay eventos registrados en esta sesión.</string>
+    <string name="log_copied_notice">Registro completo copiado al portapapeles.</string>
+    <string name="log_clear_confirm_title">¿Limpiar registro de actividad?</string>
+    <string name="log_clear_confirm_body">Se eliminarán todos los eventos guardados en la sesión actual.</string>
+    <string name="log_clear_confirm_action">Limpiar</string>
+    <string name="log_clear_cancel_action">Cancelar</string>
+    <string name="log_events_count">%1$d eventos</string>
+    <string name="log_errors_badge">%1$d errores</string>
+    <string name="log_diag_wifi">Wi-Fi</string>
+    <string name="log_diag_local_ip">IP local</string>
+    <string name="log_diag_target">Servidor</string>
+    <string name="log_diag_tcp">Estado TCP</string>
+    <string name="log_diag_latency">Respuesta</string>
+    <string name="log_diag_wifi_on">Conectado</string>
+    <string name="log_diag_wifi_off">No conectado</string>
+    <string name="cd_open_activity_log">Abrir Registro de actividad</string>
 </resources>

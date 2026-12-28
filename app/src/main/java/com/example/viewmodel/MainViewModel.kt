@@ -13,6 +13,11 @@ import com.example.data.ResolutionOption
 import com.example.data.StreamConfig
 import com.example.data.StreamStats
 import com.example.data.ValidationResult
+import com.example.diagnostics.ActivityLogStore
+import com.example.diagnostics.LogCategory
+import com.example.diagnostics.LogEntry
+import com.example.diagnostics.NetworkDiagnostics
+import com.example.diagnostics.NetworkSnapshot
 import com.example.network.ConnectionManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -36,6 +41,10 @@ data class MainUiState(
     val portError: String? = null,
     val bannerMessage: String? = null,
     val isProtocolDialogVisible: Boolean = false,
+    val isActivityLogVisible: Boolean = false,
+    val logEntries: List<LogEntry> = emptyList(),
+    val networkSnapshot: NetworkSnapshot = NetworkSnapshot(),
+    val lastConnectLatencyMs: Long? = null,
     val isLoaded: Boolean = false,
 ) {
     val canStartStream: Boolean
@@ -55,6 +64,8 @@ class MainViewModel(
     private val liveConfigSink: (StreamConfig) -> Unit,
     private val captureStateFlow: StateFlow<CaptureState>,
     private val onCaptureStateUpdate: (CaptureState) -> Unit,
+    private val activityLogStore: ActivityLogStore,
+    private val networkDiagnostics: NetworkDiagnostics? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(MainUiState())
@@ -109,6 +120,26 @@ class MainViewModel(
         viewModelScope.launch {
             connectionManager.stats.collect { streamStats ->
                 _uiState.update { it.copy(stats = streamStats) }
+            }
+        }
+
+        viewModelScope.launch {
+            activityLogStore.entries.collect { entries ->
+                _uiState.update { it.copy(logEntries = entries) }
+            }
+        }
+
+        viewModelScope.launch {
+            connectionManager.lastConnectLatencyMs.collect { latencyMs ->
+                _uiState.update { it.copy(lastConnectLatencyMs = latencyMs) }
+            }
+        }
+
+        networkDiagnostics?.let { diag ->
+            viewModelScope.launch {
+                diag.snapshot.collect { snap ->
+                    _uiState.update { it.copy(networkSnapshot = snap) }
+                }
             }
         }
     }
@@ -177,8 +208,19 @@ class MainViewModel(
 
     fun onConnectClicked() {
         val current = _uiState.value
+        val netSnap = networkDiagnostics?.refresh() ?: current.networkSnapshot
+        activityLogStore.info(
+            category = LogCategory.RED,
+            stage = "DIAGNÓSTICO_RED",
+            message = "Wi-Fi: ${if (netSnap.isWifiConnected) "conectado" else "no conectado"} (${netSnap.transportLabel}) · IP local: ${netSnap.localIpv4 ?: "no disponible"} · Destino solicitado: '${current.hostInput.trim()}':${current.portInput.trim()}",
+        )
         when (val validation = NetworkValidator.validate(current.hostInput, current.portInput)) {
             is ValidationResult.InvalidHost -> {
+                activityLogStore.warning(
+                    category = LogCategory.CONEXION,
+                    stage = "VALIDACIÓN_IP",
+                    message = "Formato de dirección IP o nombre de host inválido: '${validation.raw.trim()}'.",
+                )
                 _uiState.update {
                     it.copy(
                         hostError = "Dirección IP o nombre de host no válido.",
@@ -187,6 +229,11 @@ class MainViewModel(
                 }
             }
             is ValidationResult.InvalidPort -> {
+                activityLogStore.warning(
+                    category = LogCategory.CONEXION,
+                    stage = "VALIDACIÓN_PUERTO",
+                    message = "Puerto TCP inválido: '${validation.raw.trim()}'. Debe estar entre ${StreamConfig.MIN_PORT} y ${StreamConfig.MAX_PORT}.",
+                )
                 _uiState.update {
                     it.copy(
                         hostError = null,
@@ -195,6 +242,11 @@ class MainViewModel(
                 }
             }
             is ValidationResult.Valid -> {
+                activityLogStore.info(
+                    category = LogCategory.CONEXION,
+                    stage = "VALIDACIÓN_OK",
+                    message = "Formato de IP/host y puerto válidos (${validation.host}:${validation.port}).",
+                )
                 _uiState.update {
                     it.copy(hostError = null, portError = null, bannerMessage = null)
                 }
@@ -226,10 +278,20 @@ class MainViewModel(
     }
 
     fun onPermissionRequestStarted() {
+        activityLogStore.info(
+            category = LogCategory.TRANSMISION,
+            stage = "PERMISO_SOLICITADO",
+            message = "Solicitando autorización oficial de MediaProjection al usuario.",
+        )
         onCaptureStateUpdate(CaptureState.RequestingPermission)
     }
 
     fun onPermissionDenied() {
+        activityLogStore.warning(
+            category = LogCategory.TRANSMISION,
+            stage = "PERMISO_DENEGADO",
+            message = "El usuario canceló o denegó el permiso de captura de pantalla.",
+        )
         onCaptureStateUpdate(CaptureState.Idle)
         _uiState.update {
             it.copy(bannerMessage = "Permiso de captura de pantalla denegado.")
@@ -237,6 +299,11 @@ class MainViewModel(
     }
 
     fun onNotificationPermissionDenied() {
+        activityLogStore.warning(
+            category = LogCategory.SISTEMA,
+            stage = "NOTIFICACIÓN_DENEGADA",
+            message = "Permiso POST_NOTIFICATIONS denegado; la captura continuará sin aviso visible.",
+        )
         _uiState.update {
             it.copy(
                 bannerMessage = "Sin permiso de notificaciones; la captura seguirá funcionando, pero no verás el aviso rápido."
@@ -245,6 +312,11 @@ class MainViewModel(
     }
 
     fun onCannotStartWithoutConnection() {
+        activityLogStore.warning(
+            category = LogCategory.TRANSMISION,
+            stage = "INICIO_BLOQUEADO",
+            message = "Se intentó iniciar la transmisión sin una conexión TCP activa.",
+        )
         _uiState.update {
             it.copy(
                 bannerMessage = "Establece primero una conexión TCP antes de iniciar la transmisión."
@@ -260,6 +332,45 @@ class MainViewModel(
         _uiState.update { it.copy(isProtocolDialogVisible = visible) }
     }
 
+    fun onToggleActivityLog(visible: Boolean) {
+        if (visible) {
+            networkDiagnostics?.refresh()
+        }
+        _uiState.update { it.copy(isActivityLogVisible = visible) }
+    }
+
+    fun onClearActivityLog() {
+        activityLogStore.clear()
+    }
+
+    fun buildPlainTextLogExport(): String {
+        val state = _uiState.value
+        val net = state.networkSnapshot
+        val target = "${state.hostInput.trim().ifEmpty { "—" }}:${state.portInput.trim().ifEmpty { "—" }}"
+        val tcpLabel = when (val conn = state.connectionState) {
+            is ConnectionState.Connected -> "Conectado (${conn.host}:${conn.port})"
+            is ConnectionState.Connecting -> "Conectando (${conn.host}:${conn.port})"
+            is ConnectionState.Reconnecting -> "Reconectando #${conn.attempt} en ${conn.secondsRemaining}s"
+            is ConnectionState.Error -> "Error (${conn.message})"
+            is ConnectionState.Disconnected -> "Desconectado"
+        }
+        val latencyLabel = state.lastConnectLatencyMs?.let { "$it ms" } ?: "—"
+        val header = buildString {
+            appendLine("Wi-Fi: ${if (net.isWifiConnected) "Conectado" else "No conectado"} (${net.transportLabel})")
+            appendLine("IP local del dispositivo: ${net.localIpv4 ?: "No disponible"}")
+            appendLine("Servidor configurado: $target")
+            appendLine("Estado TCP: $tcpLabel")
+            append("Tiempo de conexión: $latencyLabel")
+        }
+        return activityLogStore.exportPlainText(headerSummary = header)
+    }
+
+    fun onLogCopiedFeedback() {
+        _uiState.update {
+            it.copy(bannerMessage = "Registro completo copiado al portapapeles.")
+        }
+    }
+
     companion object {
         fun factory(container: AppContainer): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
@@ -271,6 +382,8 @@ class MainViewModel(
                         liveConfigSink = container::updateLiveConfig,
                         captureStateFlow = container.captureState,
                         onCaptureStateUpdate = container::updateCaptureState,
+                        activityLogStore = container.activityLogStore,
+                        networkDiagnostics = container.networkDiagnostics,
                     ) as T
                 }
             }

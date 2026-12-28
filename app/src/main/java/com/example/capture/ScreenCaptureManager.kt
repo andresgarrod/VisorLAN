@@ -18,6 +18,8 @@ import android.view.Display
 import android.view.WindowManager
 import com.example.data.CaptureState
 import com.example.data.StreamConfig
+import com.example.diagnostics.LogCategory
+import com.example.diagnostics.LogLevel
 import com.example.network.EncodedFrame
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -45,6 +47,7 @@ class ScreenCaptureManager(
     private val onFrameDropped: () -> Unit,
     private val onResolutionChanged: (width: Int, height: Int) -> Unit,
     private val onCaptureStateChanged: (CaptureState) -> Unit,
+    private val onLogEvent: ((LogLevel, LogCategory, String, String, Throwable?) -> Unit)? = null,
 ) {
     private val displayManager = context.getSystemService(DisplayManager::class.java)
     private val projectionManager = context.getSystemService(MediaProjectionManager::class.java)
@@ -160,7 +163,21 @@ class ScreenCaptureManager(
 
                 onResolutionChanged(targetW, targetH)
                 onCaptureStateChanged(CaptureState.Capturing)
+                onLogEvent?.invoke(
+                    LogLevel.INFO,
+                    LogCategory.TRANSMISION,
+                    "CAPTURA_INICIO",
+                    "MediaProjection y VirtualDisplay iniciados (${targetW}×${targetH}, ${metrics.densityDpi} dpi, objetivo ${configFlow.value.fps.fps} fps, JPEG ${configFlow.value.jpegQuality}%).",
+                    null,
+                )
             } catch (error: Exception) {
+                onLogEvent?.invoke(
+                    LogLevel.ERROR,
+                    LogCategory.TRANSMISION,
+                    "CAPTURA_ERROR_INICIO",
+                    "Error al iniciar MediaProjection o VirtualDisplay.",
+                    error,
+                )
                 stopInternal(
                     stoppedBySystem = false,
                     errorMessage = error.message ?: "Error al iniciar captura de pantalla.",
@@ -221,7 +238,21 @@ class ScreenCaptureManager(
                         runCatching { reader.close() }
                     }
                     onResolutionChanged(targetW, targetH)
+                    onLogEvent?.invoke(
+                        LogLevel.INFO,
+                        LogCategory.TRANSMISION,
+                        "CAPTURA_RESIZE",
+                        "VirtualDisplay redimensionado en sitio a ${targetW}×${targetH} (${metrics.densityDpi} dpi).",
+                        null,
+                    )
                 } catch (error: Exception) {
+                    onLogEvent?.invoke(
+                        LogLevel.ERROR,
+                        LogCategory.TRANSMISION,
+                        "CAPTURA_ERROR_RESIZE",
+                        "Error al redimensionar VirtualDisplay o sustituir Surface.",
+                        error,
+                    )
                     onCaptureStateChanged(
                         CaptureState.Error("Error al reajustar resolución: ${error.message ?: "fallo desconocido"}")
                     )
@@ -258,10 +289,28 @@ class ScreenCaptureManager(
 
                 when (val result = imageProcessor.process(latestImage, configFlow.value)) {
                     is FrameProcessResult.Ready -> onFrameEncoded(result.frame)
-                    is FrameProcessResult.TooLarge -> onFrameDropped()
+                    is FrameProcessResult.TooLarge -> {
+                        onFrameDropped()
+                        onLogEvent?.invoke(
+                            LogLevel.WARNING,
+                            LogCategory.TRANSMISION,
+                            "CAPTURA_LÍMITE_5MB",
+                            "Fotograma comprimido descartado por superar el límite máximo de 5 MB.",
+                            null,
+                        )
+                    }
                     is FrameProcessResult.SkippedByFps -> Unit
                     is FrameProcessResult.Empty -> Unit
-                    is FrameProcessResult.Error -> onFrameDropped()
+                    is FrameProcessResult.Error -> {
+                        onFrameDropped()
+                        onLogEvent?.invoke(
+                            LogLevel.ERROR,
+                            LogCategory.TRANSMISION,
+                            "PROCESAMIENTO_ERROR",
+                            "Error al convertir o comprimir fotograma RGBA_8888 a JPEG.",
+                            result.cause,
+                        )
+                    }
                 }
             }
         }
@@ -320,6 +369,23 @@ class ScreenCaptureManager(
             errorMessage != null -> CaptureState.Error(errorMessage)
             stoppedBySystem -> CaptureState.StoppedBySystem
             else -> CaptureState.Idle
+        }
+        when (finalState) {
+            is CaptureState.StoppedBySystem -> onLogEvent?.invoke(
+                LogLevel.WARNING,
+                LogCategory.TRANSMISION,
+                "CAPTURA_ON_STOP",
+                "MediaProjection detenida por el sistema operativo (onStop).",
+                null,
+            )
+            is CaptureState.Idle -> onLogEvent?.invoke(
+                LogLevel.INFO,
+                LogCategory.TRANSMISION,
+                "CAPTURA_DETENIDA",
+                "MediaProjection, VirtualDisplay e ImageReader liberados correctamente.",
+                null,
+            )
+            else -> Unit
         }
         onCaptureStateChanged(finalState)
     }
